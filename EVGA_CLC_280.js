@@ -2,11 +2,11 @@ export function Name() { return "EVGA CLC 280"; }
 export function VendorId() { return 0x2433; }
 export function ProductId() { return 0xB200; }
 export function Publisher() { return "UltronOfSpace"; }
-export function Documentation(){ return "troubleshooting/evga"; }
+export function Documentation() { return "troubleshooting/evga"; }
 export function Type() { return "rawusb"; }
 export function Size() { return [1, 1]; }
-export function DefaultPosition(){return [120, 120];}
-export function DefaultScale(){return 8.0;}
+export function DefaultPosition() { return [120, 120]; }
+export function DefaultScale() { return 8.0; }
 /* global
 shutdownColor:readonly
 LightingMode:readonly
@@ -51,28 +51,47 @@ export function ImageUrl(){
 	return "https://images.evga.com/products/gallery/png/400-HY-CL28-V1_LG_1.png";
 }
 
-/* ── USB constants ── */
+// ═══════════════════════════════════════
+// USB constants
+// ═══════════════════════════════════════
 const EP_OUT = 0x02;
 const EP_IN  = 0x82;
 const TIMEOUT = 1000;
 
-/* ── USBXpress control transfer helpers ── */
+// ═══════════════════════════════════════
+// USBXpress control transfer helpers
+// ═══════════════════════════════════════
 
 function usbxpressInit(){
-	// Open device
-	device.control_transfer(0x40, 0x00, 0xFFFF, 0x0000, [], 0, TIMEOUT);
-	// Enable clear-to-send
-	device.control_transfer(0x40, 0x02, 0x0002, 0x0000, [], 0, TIMEOUT);
+	try {
+		device.control_transfer(0x40, 0x00, 0xFFFF, 0x0000, [], 0, TIMEOUT);
+		device.control_transfer(0x40, 0x02, 0x0002, 0x0000, [], 0, TIMEOUT);
+	} catch (e) {
+		device.log(`usbxpressInit failed: ${e}`);
+	}
 }
 
 function flushBuffers(){
-	device.control_transfer(0x40, 0x02, 0x0001, 0x0000, [], 0, TIMEOUT);
+	try {
+		device.control_transfer(0x40, 0x02, 0x0001, 0x0000, [], 0, TIMEOUT);
+	} catch (e) {
+		device.log(`flushBuffers failed: ${e}`);
+	}
 }
 
-/* ── Bulk transfer helpers ── */
+// ═══════════════════════════════════════
+// Bulk transfer helpers
+// ═══════════════════════════════════════
 
 function bulkWrite(data){
-	device.bulk_transfer(EP_OUT, data, data.length, TIMEOUT);
+	if (!Array.isArray(data)) { return; }
+	if (data.length <= 0) { return; }
+
+	try {
+		device.bulk_transfer(EP_OUT, data, data.length, TIMEOUT);
+	} catch (e) {
+		device.log(`bulkWrite failed: ${e}`);
+	}
 }
 
 function bulkRead(){
@@ -80,15 +99,21 @@ function bulkRead(){
 }
 
 function sendCommand(data){
+	if (!Array.isArray(data)) { return []; }
+	if (data.length <= 0) { return []; }
+
 	flushBuffers();
 	bulkWrite(data);
 	return bulkRead();
 }
 
-/* ── Color calibration ── */
+// ═══════════════════════════════════════
+// Color calibration
+// ═══════════════════════════════════════
 
 function calibrate(value, scale){
-	if(scale >= 100){
+	if (typeof value !== "number" || !isFinite(value)) { return 0; }
+	if (scale >= 100) {
 		return value;
 	}
 
@@ -96,20 +121,32 @@ function calibrate(value, scale){
 }
 
 function applyCalibration(r, g, b){
-	if(!enableCalibration){
+	if (typeof r !== "number" || typeof g !== "number" || typeof b !== "number") { return [0, 0, 0]; }
+	r = Math.max(0, Math.min(255, r));
+	g = Math.max(0, Math.min(255, g));
+	b = Math.max(0, Math.min(255, b));
+
+	if (!enableCalibration) {
 		return [r, g, b];
 	}
 
 	return [
 		calibrate(r, calR),
 		calibrate(g, calG),
-		calibrate(b, calB)
+		calibrate(b, calB),
 	];
 }
 
-/* ── Protocol commands ── */
+// ═══════════════════════════════════════
+// Protocol commands
+// ═══════════════════════════════════════
 
 function sendConfigPacket(r1, g1, b1, r2, g2, b2, interval1, interval2, notBlackout, fading, blinking){
+	const clamp = (v) => Math.max(0, Math.min(255, v || 0));
+	r1 = clamp(r1); g1 = clamp(g1); b1 = clamp(b1);
+	r2 = clamp(r2); g2 = clamp(g2); b2 = clamp(b2);
+	interval1 = clamp(interval1); interval2 = clamp(interval2);
+
 	const packet = [
 		0x10,                       // Command: runtime config
 		r1, g1, b1,                 // Primary color
@@ -123,22 +160,39 @@ function sendConfigPacket(r1, g1, b1, r2, g2, b2, interval1, interval2, notBlack
 		blinking    ? 0x01 : 0x00,  // Blinking mode
 		0x00,                       // Alert disabled
 		0x00,                       // Unknown
-		0x01                        // Unknown
+		0x01,                       // Unknown
 	];
-	sendCommand(packet);
+
+	try {
+		const response = sendCommand(packet);
+		if (!Array.isArray(response)) { device.log("sendConfigPacket: no response"); }
+	} catch (e) {
+		device.log(`sendConfigPacket failed: ${e}`);
+	}
 }
 
 function sendRainbowSpeed(speed){
-	sendCommand([0x23, speed]);
+	if (typeof speed !== "number") { return; }
+	speed = Math.max(0, Math.min(6, speed));
+
+	try {
+		const response = sendCommand([0x23, speed]);
+		if (!Array.isArray(response)) { device.log("sendRainbowSpeed: no response"); }
+	} catch (e) {
+		device.log(`sendRainbowSpeed failed: ${e}`);
+	}
 }
 
 function setFixed(r, g, b){
+	if (typeof r !== "number" || typeof g !== "number" || typeof b !== "number") { return; }
 	const cal = applyCalibration(r, g, b);
 	sendConfigPacket(cal[0], cal[1], cal[2], 0, 0, 0, 0, 0, true, false, false);
 	sendRainbowSpeed(0);
 }
 
 function setFading(r1, g1, b1, r2, g2, b2, speed){
+	if (typeof r1 !== "number" || typeof g1 !== "number" || typeof b1 !== "number") { return; }
+	if (typeof r2 !== "number" || typeof g2 !== "number" || typeof b2 !== "number") { return; }
 	const cal1 = applyCalibration(r1, g1, b1);
 	const cal2 = applyCalibration(r2, g2, b2);
 	sendConfigPacket(cal1[0], cal1[1], cal1[2], cal2[0], cal2[1], cal2[2], speed, 0, true, true, false);
@@ -146,12 +200,16 @@ function setFading(r1, g1, b1, r2, g2, b2, speed){
 }
 
 function setBlinking(r, g, b, speed){
+	if (typeof r !== "number" || typeof g !== "number" || typeof b !== "number") { return; }
+	if (typeof speed !== "number") { return; }
 	const cal = applyCalibration(r, g, b);
 	sendConfigPacket(cal[0], cal[1], cal[2], 0, 0, 0, speed, speed, true, false, true);
 	sendRainbowSpeed(0);
 }
 
 function setRainbow(speed){
+	if (typeof speed !== "number") { return; }
+	if (speed < 1 || speed > 6) { speed = 3; }
 	sendConfigPacket(0, 0, 0, 0, 0, 0, 0, 0, true, false, false);
 	sendRainbowSpeed(Math.min(Math.max(speed, 1), 6));
 }
@@ -164,33 +222,39 @@ function setOff(){
 function readStatus(){
 	const response = sendCommand([0x14, 0x00, 0x00, 0x00]);
 
-	if(response.length >= 27){
-		const fanRPM  = (response[0] << 8) | response[1];
-		const pumpRPM = (response[8] << 8) | response[9];
-		const tempInt = response[10];
-		const tempFrac = response[14];
-		const temp = tempInt + (tempFrac / 10);
-		device.log("EVGA CLC Status - Liquid: " + temp + "C | Fan: " + fanRPM + " RPM | Pump: " + pumpRPM + " RPM");
-	}
+	if (!Array.isArray(response)) { return; }
+	if (response.length < 27) { return; }
+
+	const fanRPM  = (response[0] << 8) | response[1];
+	const pumpRPM = (response[8] << 8) | response[9];
+	const tempInt = response[10];
+	const tempFrac = response[14];
+	const temp = tempInt + (tempFrac / 10);
+	device.log(`EVGA CLC Status - Liquid: ${temp}C | Fan: ${fanRPM} RPM | Pump: ${pumpRPM} RPM`);
 }
 
-/* ── Hex color string to RGB ── */
+// ═══════════════════════════════════════
+// Hex color string to RGB
+// ═══════════════════════════════════════
 
 function hexToRgb(hex){
+	if (typeof hex !== "string") { return [0, 0, 0]; }
 	const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
 
-	if(!result){
+	if (!result) {
 		return [0, 0, 0];
 	}
 
 	return [
 		parseInt(result[1], 16),
 		parseInt(result[2], 16),
-		parseInt(result[3], 16)
+		parseInt(result[3], 16),
 	];
 }
 
-/* ── SignalRGB lifecycle ── */
+// ═══════════════════════════════════════
+// SignalRGB lifecycle
+// ═══════════════════════════════════════
 
 export function Initialize(){
 	usbxpressInit();
@@ -198,7 +262,7 @@ export function Initialize(){
 }
 
 export function Render(){
-	switch(LightingMode){
+	switch (LightingMode) {
 	case "Canvas": {
 		const color = device.color(0, 0);
 		setFixed(color[0], color[1], color[2]);
@@ -224,25 +288,33 @@ export function Render(){
 		setRainbow(effectSpeed);
 		break;
 	}
+	default: {
+		device.log(`Unknown LightingMode: ${LightingMode}`);
+		break;
+	}
 	}
 
 	device.pause(50);
 }
 
 export function Shutdown(SystemSuspending){
-	if(SystemSuspending){
+	if (typeof SystemSuspending !== "boolean") { SystemSuspending = false; }
+
+	if (SystemSuspending) {
 		setOff();
-	}else{
+	} else {
 		const rgb = hexToRgb(shutdownColor);
 
-		if(rgb[0] === 0 && rgb[1] === 0 && rgb[2] === 0){
+		if (rgb[0] === 0 && rgb[1] === 0 && rgb[2] === 0) {
 			setOff();
-		}else{
+		} else {
 			setFixed(rgb[0], rgb[1], rgb[2]);
 		}
 	}
 }
 
 export function Validate(endpoint){
+	if (endpoint == null) { return false; }
+	if (typeof endpoint.interface === "undefined") { return false; }
 	return endpoint.interface === -1 || endpoint.interface === 0;
 }

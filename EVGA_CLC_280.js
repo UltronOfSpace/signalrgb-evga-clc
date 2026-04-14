@@ -48,63 +48,93 @@ export function ConflictingProcesses(){
 }
 
 export function ImageUrl(){
-	return "https://images.evga.com/products/gallery/png/400-HY-CL28-V1_LG_1.png";
+	return "";
 }
 
 // ═══════════════════════════════════════
-// USB constants
-// ═══════════════════════════════════════
-const EP_OUT = 0x02;
-const EP_IN  = 0x82;
-const TIMEOUT = 1000;
-
-// ═══════════════════════════════════════
-// USBXpress control transfer helpers
+// USB helpers
 // ═══════════════════════════════════════
 
 function usbxpressInit(){
+	// Set USB configuration 1 (standard USB SET_CONFIGURATION)
 	try {
-		device.control_transfer(0x40, 0x00, 0xFFFF, 0x0000, [], 0, TIMEOUT);
-		device.control_transfer(0x40, 0x02, 0x0002, 0x0000, [], 0, TIMEOUT);
+		device.control_transfer(0x00, 0x09, 0x0001, 0x0000, [], 0, 1000);
+		device.log("EVGA CLC: SET_CONFIGURATION OK");
 	} catch (e) {
-		device.log(`usbxpressInit failed: ${e}`);
+		device.log(`EVGA CLC: SET_CONFIGURATION: ${e}`);
 	}
+
+	// USBXpress Open — ignore LIBUSB_ERROR_PIPE (expected)
+	try {
+		device.control_transfer(0x40, 0x00, 0xFFFF, 0x0000, [], 0, 1000);
+	} catch (e) {}
+
+	// Clear halt on both endpoints
+	try {
+		device.control_transfer(0x02, 0x01, 0x0000, 0x0002, [], 0, 1000);
+		device.log("EVGA CLC: Clear halt OUT OK");
+	} catch (e) {
+		device.log(`EVGA CLC: Clear halt OUT: ${e}`);
+	}
+	try {
+		device.control_transfer(0x02, 0x01, 0x0000, 0x0082, [], 0, 1000);
+		device.log("EVGA CLC: Clear halt IN OK");
+	} catch (e) {
+		device.log(`EVGA CLC: Clear halt IN: ${e}`);
+	}
+
+	// USBXpress Clear-to-Send
+	try {
+		device.control_transfer(0x40, 0x02, 0x0002, 0x0000, [], 0, 1000);
+		device.log("EVGA CLC: CTS OK");
+	} catch (e) {
+		device.log(`EVGA CLC: CTS failed: ${e}`);
+	}
+
+	// Test: read GET_CONFIGURATION to verify
+	try {
+		const cfg = device.control_transfer(0x80, 0x08, 0x0000, 0x0000, [], 1, 1000);
+		device.log(`EVGA CLC: GET_CONFIG: ${JSON.stringify(cfg)}`);
+	} catch (e) {
+		device.log(`EVGA CLC: GET_CONFIG: ${e}`);
+	}
+
+	device.log("EVGA CLC: Init complete");
 }
 
 function flushBuffers(){
 	try {
-		device.control_transfer(0x40, 0x02, 0x0001, 0x0000, [], 0, TIMEOUT);
-	} catch (e) {
-		device.log(`flushBuffers failed: ${e}`);
-	}
+		device.control_transfer(0x40, 0x02, 0x0001, 0x0000, [], 0, 1000);
+	} catch (e) {}
 }
 
-// ═══════════════════════════════════════
-// Bulk transfer helpers
-// ═══════════════════════════════════════
-
-function bulkWrite(data){
-	if (!Array.isArray(data)) { return; }
-	if (data.length <= 0) { return; }
-
-	try {
-		device.bulk_transfer(EP_OUT, data, data.length, TIMEOUT);
-	} catch (e) {
-		device.log(`bulkWrite failed: ${e}`);
-	}
-}
-
-function bulkRead(){
-	return device.bulk_transfer(EP_IN, [], 32, TIMEOUT);
-}
+let cmdCount = 0;
 
 function sendCommand(data){
 	if (!Array.isArray(data)) { return []; }
 	if (data.length <= 0) { return []; }
 
 	flushBuffers();
-	bulkWrite(data);
-	return bulkRead();
+
+	try {
+		device.bulk_transfer(0x02, data, data.length);
+	} catch (e) {
+		if (cmdCount < 5) { device.log(`EVGA CLC: write err: ${e}`); }
+		return [];
+	}
+
+	let response = [];
+	try {
+		response = device.bulk_transfer(0x82, [], 32);
+	} catch (e) {
+		if (cmdCount < 5) { device.log(`EVGA CLC: read err: ${e}`); }
+	}
+
+	if (cmdCount < 5) {
+		device.log(`EVGA CLC: cmd [0x${data[0].toString(16)}] resp=${JSON.stringify(response)}`);
+	}
+	cmdCount++;
+	return response;
 }
 
 // ═══════════════════════════════════════
@@ -164,8 +194,7 @@ function sendConfigPacket(r1, g1, b1, r2, g2, b2, interval1, interval2, notBlack
 	];
 
 	try {
-		const response = sendCommand(packet);
-		if (!Array.isArray(response)) { device.log("sendConfigPacket: no response"); }
+		sendCommand(packet);
 	} catch (e) {
 		device.log(`sendConfigPacket failed: ${e}`);
 	}
@@ -176,8 +205,7 @@ function sendRainbowSpeed(speed){
 	speed = Math.max(0, Math.min(6, speed));
 
 	try {
-		const response = sendCommand([0x23, speed]);
-		if (!Array.isArray(response)) { device.log("sendRainbowSpeed: no response"); }
+		sendCommand([0x23, speed]);
 	} catch (e) {
 		device.log(`sendRainbowSpeed failed: ${e}`);
 	}
@@ -311,10 +339,4 @@ export function Shutdown(SystemSuspending){
 			setFixed(rgb[0], rgb[1], rgb[2]);
 		}
 	}
-}
-
-export function Validate(endpoint){
-	if (endpoint == null) { return false; }
-	if (typeof endpoint.interface === "undefined") { return false; }
-	return endpoint.interface === -1 || endpoint.interface === 0;
 }
